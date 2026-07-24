@@ -1,7 +1,7 @@
 #!/usr/bin/env Rscript
 
 # =============================================================================
-# This is a Claude-Assisted Project made by Thalison R Moreira
+# This is a Claude-Assisted Project made by Thalison R Moreira, Brazil
 #
 # Growth & Dose-Response Curve Plotter
 # -----------------------------------------------------------------------------
@@ -23,6 +23,8 @@ suppressPackageStartupMessages({
   library(openxlsx)
 })
 
+#' Print the command-line usage/help text (Portuguese) and a couple of examples.
+#' Called when no arguments are given, on `--help`, or when `--input` is missing.
 print_help <- function() {
   cat(
     paste(
@@ -86,6 +88,16 @@ print_help <- function() {
   cat("\n")
 }
 
+#' Parse `commandArgs()` into a validated options list.
+#'
+#' Fills in defaults, coerces `--flag value` pairs, toggles boolean flags
+#' (`--log_x`, `--normalize_to_control`), and validates mode-specific arguments.
+#' In `template` mode it swaps in template-appropriate output/sheet defaults and
+#' returns early; in `plot` mode it enforces that `--input` and a two-column
+#' `--group_by` are present.
+#'
+#' @param args Character vector of raw CLI arguments.
+#' @return A named list of resolved options.
 parse_args <- function(args) {
   defaults <- list(
     mode = "plot",
@@ -207,11 +219,14 @@ parse_args <- function(args) {
 # Modo template: geracao do .xlsx tidy de dose-resposta
 # ============================================================================
 
+#' Split a comma-separated string into a trimmed vector, dropping empty entries.
 split_csv <- function(x) {
   vals <- trimws(strsplit(x, ",", fixed = TRUE)[[1]])
   vals[vals != ""]
 }
 
+#' Coerce a value (or vector) to numeric, erroring with the option `name` if any
+#' element is non-numeric. Used to validate template CLI arguments.
 parse_num <- function(x, name) {
   v <- suppressWarnings(as.numeric(x))
   if (any(is.na(v))) {
@@ -220,6 +235,8 @@ parse_num <- function(x, name) {
   v
 }
 
+#' Build the timepoint vector for a template: either the explicit `--timepoints`
+#' list, or a regular sequence from `--tp_start` to `--tp_end` by `--tp_step`.
 build_timepoints <- function(opts) {
   if (!is.null(opts$timepoints)) {
     return(sort(unique(parse_num(split_csv(opts$timepoints), "timepoints"))))
@@ -232,6 +249,8 @@ build_timepoints <- function(opts) {
   seq(from = start, to = end, by = step)
 }
 
+#' Build the serial-dilution test concentrations: `conc_start / conc_factor^k`
+#' for k = 0..(conc_levels-1), rounded to `--conc_round` decimals.
 build_concentrations <- function(opts) {
   start <- parse_num(opts$conc_start, "conc_start")
   factor <- parse_num(opts$conc_factor, "conc_factor")
@@ -242,6 +261,14 @@ build_concentrations <- function(opts) {
   round(start / (factor ^ (0:(levels - 1))), digits)
 }
 
+#' Generate a tidy dose-response template `.xlsx` (blank `value` column) and
+#' write it to disk.
+#'
+#' Expands the full grid of test rows (each group x pH x timepoint x
+#' concentration x replicate) plus zero-dose control rows, builds a
+#' human-readable `name` per row, orders the sheet, and prints a summary.
+#'
+#' @param opts Parsed options list (see [parse_args()]).
 generate_template <- function(opts) {
   groups <- split_csv(opts$groups)
   if (length(groups) == 0) stop("--groups nao pode ser vazio.", call. = FALSE)
@@ -307,6 +334,16 @@ generate_template <- function(opts) {
 # Modo plot
 # ============================================================================
 
+#' Read a tidy `.xlsx`, check the required columns, coerce types, and drop
+#' incomplete rows.
+#'
+#' Requires the base columns `name`, `group`, `rep`, `timepoint`, `value`;
+#' errors listing any missing ones. Rows with NA in group/rep/timepoint/value
+#' are removed (an all-blank `value` template triggers a helpful error).
+#'
+#' @param file_path Path to the Excel workbook.
+#' @param sheet_name Optional sheet name; first sheet if NULL.
+#' @return A cleaned data frame with typed columns.
 load_and_validate_data <- function(file_path, sheet_name = NULL) {
   required_cols <- c("name", "group", "rep", "timepoint", "value")
 
@@ -355,6 +392,9 @@ load_and_validate_data <- function(file_path, sheet_name = NULL) {
   clean_data
 }
 
+#' Auto-repair a common data-entry mistake: readings typed without a decimal
+#' separator (e.g. `1167` meant as `1.167`). Any `value >= 10` is divided by
+#' 1000 and a preview of the corrections is reported.
 normalize_decimal_values <- function(data) {
   suspicious_idx <- which(!is.na(data$value) & data$value >= 10)
 
@@ -384,6 +424,8 @@ normalize_decimal_values <- function(data) {
   data
 }
 
+#' Drop rows whose `group` is in `groups_to_remove` (from `--filter_groups_out`).
+#' Errors if a requested group is absent or if the filter would empty the data.
 filter_groups_out <- function(data, groups_to_remove = NULL) {
   if (is.null(groups_to_remove) || length(groups_to_remove) == 0) {
     return(data)
@@ -419,6 +461,8 @@ filter_groups_out <- function(data, groups_to_remove = NULL) {
   filtered_data
 }
 
+#' Keep only rows at a single `timepoint` (from `--filter_timepoint`), typically
+#' used to reduce a time series to one snapshot for a dose-response plot.
 filter_timepoint <- function(data, timepoint = NULL) {
   if (is.null(timepoint)) {
     return(data)
@@ -446,6 +490,17 @@ filter_timepoint <- function(data, timepoint = NULL) {
   filtered_data
 }
 
+#' Express each value as growth relative to its matching no-drug control.
+#'
+#' Controls are identified via the `treatment` column (== "control") or, failing
+#' that, `drug_conc == 0`. A baseline mean is computed per group/pH/timepoint,
+#' each value is divided by it, rows lacking a valid control are dropped, and the
+#' control rows themselves are removed from the plotted set.
+#'
+#' @param data Cleaned data frame.
+#' @param series_col Column that defines the plotted series (part of the baseline key).
+#' @param facet_wrap_var Optional facet column, also added to the baseline key.
+#' @return The data frame with normalized `value`s and controls removed.
 normalize_to_control <- function(data, series_col, facet_wrap_var = NULL) {
   # Identifica linhas de controle: prioriza a coluna treatment; senao usa drug_conc == 0.
   if ("treatment" %in% names(data)) {
@@ -497,6 +552,7 @@ normalize_to_control <- function(data, series_col, facet_wrap_var = NULL) {
   data
 }
 
+#' Remove rows with x <= 0 so a log10 x-axis is well defined (used with `--log_x`).
 drop_nonpositive_x <- function(data, x_col) {
   if (!is.numeric(data[[x_col]])) {
     return(data)
@@ -509,6 +565,8 @@ drop_nonpositive_x <- function(data, x_col) {
   data[keep, , drop = FALSE]
 }
 
+#' Ensure the `--group_by` columns (and any `--facet_wrap` column) exist in the
+#' data before plotting; error listing whichever are missing.
 validate_plot_columns <- function(data, group_cols, facet_wrap_var = NULL) {
   missing_group_cols <- setdiff(group_cols, names(data))
   if (length(missing_group_cols) > 0) {
@@ -526,6 +584,9 @@ validate_plot_columns <- function(data, group_cols, facet_wrap_var = NULL) {
   }
 }
 
+#' Map the two `--group_by` columns to plot roles: first -> series (color),
+#' second -> x axis. Errors if `--facet_wrap` duplicates the series column.
+#' Returns the series/x columns plus the set of columns to summarise over.
 resolve_plot_columns <- function(data, group_cols, facet_wrap_var = NULL) {
   series_col <- group_cols[[1]]
   x_col <- group_cols[[2]]
@@ -549,6 +610,8 @@ resolve_plot_columns <- function(data, group_cols, facet_wrap_var = NULL) {
   )
 }
 
+#' Collapse replicates to per-group summary stats (mean, SD, n) over
+#' `summary_cols`; SD of single-observation groups is set to 0 for error bars.
 summarize_data <- function(data, summary_cols) {
   data |>
     group_by(across(all_of(summary_cols))) |>
@@ -562,6 +625,19 @@ summarize_data <- function(data, summary_cols) {
     arrange(across(all_of(summary_cols)))
 }
 
+#' Draw and save the growth / dose-response figure (line + points + SD error
+#' bars), and write it to `output_file` at 600 dpi.
+#'
+#' Adds a dashed reference line at y=1 when data are control-normalized, applies
+#' a log10 x-axis when `log_x` is TRUE, and optionally facets by `facet_wrap_var`
+#' (hiding the legend when the facet equals the series).
+#'
+#' @param summary_data Output of [summarize_data()].
+#' @param output_file Path for the saved PNG.
+#' @param series_col,x_col Series (color) and x-axis columns.
+#' @param title Plot title.
+#' @param facet_wrap_var,facet_ncol Optional faceting column and column count.
+#' @param log_x,normalized Toggles for log x-axis and control-normalized y-axis.
 plot_growth_curve <- function(summary_data, output_file, series_col, x_col, title = NULL,
                               facet_wrap_var = NULL, facet_ncol = NULL,
                               log_x = FALSE, normalized = FALSE) {
@@ -639,6 +715,9 @@ plot_growth_curve <- function(summary_data, output_file, series_col, x_col, titl
   message(sprintf("Figura salva em: %s", output_file))
 }
 
+#' Entry point: parse arguments, dispatch to template or plot mode, and run the
+#' plot pipeline (load -> clean -> filter -> normalize -> summarise -> plot).
+#' Any error is reported and the process exits with status 1.
 main <- function() {
   args <- commandArgs(trailingOnly = TRUE)
 
